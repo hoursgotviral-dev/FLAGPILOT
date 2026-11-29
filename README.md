@@ -144,7 +144,7 @@ During `scripts/demo` / `.\tasks.ps1 demo`, type `APPROVE` interactively when pr
 
 ```text
 .
-├── .github/workflows/ci.yml         # GitHub Actions CI (ruff + offline pytest on Python 3.11 & 3.13)
+├── .github/workflows/ci.yml         # GitHub Actions CI (ruff + 58 offline tests on Python 3.11 & 3.13 + live 2.295.2 smoke)
 ├── pyproject.toml                   # Python >=3.11 packaging, deps (requests, python-dotenv, flagsmith, rich), pytest markers
 ├── docker-compose.yml               # Pinned Flagsmith 2.295.2 (migrate-db, serve, task-processor) + Postgres 15.5 stack
 ├── .env.example                     # Placeholder env vars (FLAGSMITH_API_URL, keys, project/feature/segment IDs)
@@ -190,5 +190,5 @@ During `scripts/demo` / `.\tasks.ps1 demo`, type `APPROVE` interactively when pr
 
 ## Development status
 
-- **Offline CI (`.\tasks.ps1 test` / `pytest -v` & `ruff check src tests` via `.github/workflows/ci.yml`)**: Runs the mocked/offline unit suite (`@pytest.mark.live` skipped unless `FLAGPILOT_LIVE_TEST=1`) and `ruff` linter cleanly across Python `3.11` and `3.13`, with `--plain` for deterministic plain-text logs alongside Rich terminal panels/tables.
-- **Live Flagsmith integration (`.\tasks.ps1 smoke` / `make smoke` -> `FLAGPILOT_LIVE_TEST=1 pytest -m live -v`)**: Verifies the live pinned Flagsmith `2.295.2` stack end-to-end, covering idempotent `bootstrap`, single upfront `APPROVE` policy gate, `1% -> 10% -> 50%` monotonicity check, automatic `0%` rollback + `0/200` post-rollback verification on fault spike, Grafana Feature Health `UNHEALTHY`/`HEALTHY` webhook delivery, `audit.log` recording, and static `reports/rollout.html`.
+- **GitHub Actions CI (`.github/workflows/ci.yml`)**: Runs both the fast offline unit/lint suite (`58` offline tests across Python `3.11` and `3.13` via `pytest -v`, plus `ruff check src tests` and `ruff check examples`) and a live end-to-end `live-smoke` job against pinned self-hosted Flagsmith `2.295.2` (`docker compose up -d` -> `flagpilot bootstrap --wait-only` -> `flagpilot bootstrap` -> `FLAGPILOT_LIVE_TEST=1 pytest -m live -v` -> `docker compose down -v`) on every push and pull request.
+- **Local verification (`.\tasks.ps1 test`, `.\tasks.ps1 lint`, and `.\tasks.ps1 smoke` / `make smoke`)**: Runs the offline unit suite, `ruff` checks, and the live Flagsmith integration test verifying idempotent `bootstrap`, upfront `APPROVE` (`approve_run` in `audit.log`), `1% -> 10% -> 50%` monotonicity check, automatic `0%` rollback + `0/200` post-rollback verification on fault spike, Grafana Feature Health `UNHEALTHY`/`HEALTHY` webhook delivery, and static `reports/rollout.html`.
