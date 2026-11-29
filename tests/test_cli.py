@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -634,4 +635,142 @@ def test_cli_run_signal_file_and_signal_url_modes(
     html_url_doc = (tmp_path / "rollout_url.html").read_text(encoding="utf-8")
     assert "N/A (signal error)" in html_url_doc
     assert "/ 200" in html_url_doc
+    capsys.readouterr()
+
+
+def test_cli_run_pause_plan_with_rollback_to_zero_rolls_back_on_breach(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify --rollback-to-zero wins over plan.on_breach='pause' and rolls the segment back to 0%."""
+
+    class _SegmentTrackingClient:
+        def __init__(self) -> None:
+            self.segments: dict[int, dict[str, Any]] = {}
+            self.overrides: dict[tuple[str, int | None], dict[str, Any]] = {}
+            self.percentage_history: list[int] = []
+            self.disabled_calls: list[tuple[str, int | None]] = []
+
+        def create_feature(
+            self,
+            name: str,
+            *,
+            description: str = "",
+            default_enabled: bool = False,
+        ) -> dict[str, Any]:
+            return {"id": 1, "name": name, "default_enabled": default_enabled}
+
+        def create_segment_with_percentage_split(self, name: str, percent: int) -> dict[str, Any]:
+            self.segments[7] = {"id": 7, "name": name, "percent": percent}
+            self.percentage_history.append(percent)
+            return self.segments[7]
+
+        def attach_segment_override(
+            self,
+            feature_name: str,
+            segment_id: int,
+            *,
+            enabled: bool = True,
+            priority: int = 0,
+        ) -> dict[str, Any]:
+            state = {"feature_name": feature_name, "segment_id": segment_id, "enabled": enabled}
+            self.overrides[(feature_name, segment_id)] = state
+            return state
+
+        def set_segment_percentage(
+            self,
+            segment_id: int,
+            percent: int,
+            *,
+            name: str | None = None,
+        ) -> dict[str, Any]:
+            self.segments[segment_id]["percent"] = percent
+            self.percentage_history.append(percent)
+            return self.segments[segment_id]
+
+        def disable_override(
+            self,
+            feature_name: str,
+            segment_id: int | None = None,
+        ) -> dict[str, Any]:
+            self.disabled_calls.append((feature_name, segment_id))
+            self.overrides[(feature_name, segment_id)]["enabled"] = False
+            return self.overrides[(feature_name, segment_id)]
+
+        def get_state(
+            self,
+            feature_name: str,
+            segment_id: int | None = None,
+        ) -> dict[str, Any]:
+            return {
+                "feature_name": feature_name,
+                "segment_override": self.overrides.get((feature_name, segment_id)),
+            }
+
+    monkeypatch.setenv("FLAGSMITH_API_URL", "http://localhost:8000/api/v1")
+    monkeypatch.setenv("FLAGSMITH_ADMIN_KEY", "dummy-admin")
+
+    plan = build_plan(
+        "checkout_v2",
+        "Development",
+        stages=(1, 10),
+        max_error_rate=0.02,
+        on_breach="pause",
+    )
+    assert plan.on_breach == "pause"
+    plan_path = tmp_path / "plan.json"
+    save_plan(plan, plan_path)
+
+    signal_file = tmp_path / "signal.txt"
+    signal_file.write_text('{"error_rate": 0.10}', encoding="utf-8")
+
+    audit_log = tmp_path / "audit.log"
+    run_out = tmp_path / "last_run.json"
+    report_out = tmp_path / "rollout.html"
+    fake_client = _SegmentTrackingClient()
+
+    stdin = io.StringIO("APPROVE\n")
+    monkeypatch.setattr(stdin, "isatty", lambda: True)
+    monkeypatch.setattr("sys.stdin", stdin)
+
+    with patch("flagpilot.cli.FlagsmithManagementClient", return_value=fake_client):
+        exit_code = main(
+            [
+                "run",
+                "--plan",
+                str(plan_path),
+                "--offline-evaluator",
+                "--signal-file",
+                str(signal_file),
+                "--rollback-to-zero",
+                "--identities-file",
+                str(tmp_path / "ids.json"),
+                "--audit-log",
+                str(audit_log),
+                "--run-out",
+                str(run_out),
+                "--report-out",
+                str(report_out),
+            ]
+        )
+
+    assert exit_code == 1
+    assert fake_client.segments[7]["percent"] == 0
+    assert fake_client.percentage_history == [1, 0]
+    assert fake_client.disabled_calls == [("checkout_v2", 7)]
+    assert fake_client.overrides[("checkout_v2", 7)]["enabled"] is False
+
+    audit_entries = [json.loads(line) for line in audit_log.read_text(encoding="utf-8").splitlines()]
+    assert [entry["action"] for entry in audit_entries] == [
+        "approve_run",
+        "rollback",
+        "post_rollback_verification",
+    ]
+    assert audit_entries[1]["old_percentage"] == 1
+    assert audit_entries[1]["new_percentage"] == 0
+    assert audit_entries[1]["observed_error_rate"] == pytest.approx(0.10)
+    assert "rolling back to 0%" in audit_entries[1]["reason"]
+    assert audit_entries[2]["exposed_count"] == 0
+    assert audit_entries[2]["verified"] is True
     capsys.readouterr()

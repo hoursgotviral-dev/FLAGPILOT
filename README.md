@@ -6,6 +6,8 @@ Monitor simulated or external error-rate signals (`--signal-url` / `--signal-fil
 
 ![FlagPilot Rollout Report showing 1% to 10% to 50% monotonicity check, 26.32% error-spike rollback to 0%, 0/200 post-rollback verification, and Grafana Feature Health UNHEALTHY/HEALTHY webhooks](docs/assets/rollout-report.png)
 
+Demo video: coming soon
+
 ## The problem
 
 Feature flag rollouts often jump straight from disabled to 100% or rely on ad-hoc dashboard clicks with no repeatable safety net. When an error spike hits mid-rollout, operators have to scramble to diagnose which cohort is affected and manually revert state without an audit trail. Self-hosted teams need a terminal-first workflow that plans percentage stages deterministically, enforces explicit human sign-off on every change, and rolls back automatically when error rates breach a threshold.
@@ -17,7 +19,7 @@ FlagPilot orchestrates staged **% Split** (`PERCENTAGE_SPLIT`) rollouts on self-
 1. **Zero-key deterministic planning (`planner.py`)**: A rule-based parser turns a plain-English rollout request into `plan.json` and `plan.md` with no LLM, no external API keys, and zero network calls by default. An optional thin `plan_with_llm()` adapter (enabled only via `--use-llm` or `FLAGPILOT_LLM_PROVIDER` + `GEMINI_API_KEY`/`OPENAI_API_KEY`) requests strict `Plan` JSON via standard-library `urllib.request`, validates through `plan_from_dict()`, falls back cleanly to the deterministic parser on error, and passes through the identical diff review and mandatory `APPROVE` gate.
 2. **Mandatory human approval (`apply.py`)**: `ApprovedFlagsmithWriter` gates every Flagsmith rollout mutation (`apply`, `run`, `rollback`), refusing non-interactive TTYs and anything other than exact `APPROVE` with no `--auto-approve` or `--yes` flag (while `bootstrap` for local dev setup and fail-safe Feature Health webhooks are intentionally exempt). On `flagpilot run`, one upfront `APPROVE` authorizes the schedule and safety policy so emergency rollback executes immediately during an incident instead of blocking on mid-incident human input (per-stage prompts remain opt-in via `--step-approve`).
 3. **Stable persistent identities (`simulator.py`)**: Evaluations always supply persistent identities (`user_000`..`user_199` by default) because Flagsmith `% Split` hashing does not work on anonymous requests, with all simulated data labelled `SYNTHETIC DATA` (and observed external error rates labelled `OBSERVED`).
-4. **Deterministic rollback, monotonicity check & Rich UI (`controller.py`, `report.py`)**: Advances through configurable stages (default `1% -> 10% -> 50% -> 100%`) in a live `rich` rollout table (`--plain` for plain text), tracks exact exposed identity IDs per stage (`retained_from_previous_stage` monotonicity check), automatically rolls back to the previous safe percentage or `0%` (`--rollback-to-zero`, default in demo runners) on error breach or signal failure, runs a post-rollback `0/200` verification tick, notifies Flagsmith Grafana Feature Health (`FLAGSMITH_HEALTH_WEBHOOK_URL`) fail-safely (`UNHEALTHY` on rollback -> `HEALTHY` on completion/reset), logs every decision in UTC to `audit.log` without secrets, and renders `reports/rollout.html`.
+4. **Deterministic rollback, monotonicity check & Rich UI (`controller.py`, `report.py`)**: Advances through configurable stages (default `1% -> 10% -> 50% -> 100%`) in a live `rich` rollout table (`--plain` for plain text), tracks exact exposed identity IDs per stage (`retained_from_previous_stage` monotonicity check), automatically rolls back to the previous safe percentage or `0%` (`--rollback-to-zero`, default in demo runners) on error breach or signal failure, runs a post-rollback `0/200` verification tick, notifies Flagsmith Grafana Feature Health (`FLAGSMITH_HEALTH_WEBHOOK_URL`) fail-safely (`UNHEALTHY` on rollback -> `HEALTHY` on completion/reset), logs every decision in UTC to `audit.log` without secrets, and renders `reports/rollout.html`. Plans created with `"pause if errors exceed ..."` have `on_breach="pause"` and pause on a breach instead, unless `--rollback-to-zero` overrides it and rolls back to `0%`.
 
 ## Architecture
 
@@ -29,8 +31,10 @@ flowchart LR
   FS --> Eval["Persistent Identities<br/>user_000..user_199"]
   Eval --> Check{"Error Rate<br/>Check"}
   Check -- "<= threshold" --> Gate
-  Check -- "> threshold" --> RB["Auto-Rollback<br/>+ UNHEALTHY Webhook"]
-  RB --> Artifacts["audit.log +<br/>reports/rollout.html"]
+  Check -- "> threshold (rollback or --rollback-to-zero)" --> RB["Auto-Rollback (0% w/ --rollback-to-zero)<br/>+ UNHEALTHY Webhook"]
+  Check -- "> threshold (on_breach=pause)" --> Pause["Pause at Stage<br/>(overridden by --rollback-to-zero)"]
+  Pause --> Artifacts["audit.log +<br/>reports/rollout.html"]
+  RB --> Artifacts
   Check -- "Clean / Reset" --> Healthy["HEALTHY Webhook<br/>-> audit.log"]
 ```
 

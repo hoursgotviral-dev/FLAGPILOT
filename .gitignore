@@ -23,3 +23,9 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+
+# Generated plan & signal artifacts
+plan.json
+plan.md
+signal.txt
+exposed_*.json

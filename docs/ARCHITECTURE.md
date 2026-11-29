@@ -13,7 +13,7 @@ FlagPilot is a deterministic terminal controller for staged feature flag rollout
 - **`apply.py`**: Mandatory human-in-the-loop approval gate (`require_approval`, `ApprovedFlagsmithWriter`). Refuses non-interactive runs (`NonInteractiveError`), rejects any input other than exact `APPROVE`, and exposes no bypass flag.
 - **`fsapi.py`**: The sole home for Flagsmith Management REST API HTTP calls and fail-safe Grafana Feature Health Alertmanager webhook dispatch (`FlagsmithManagementClient`). Scrubs all keys and webhook URLs from errors and warnings before raising `FlagsmithAPIError`.
 - **`simulator.py`**: The sole home for Flagsmith Python SDK calls (`FlagsmithSDKEvaluator`), plus `OfflineFakeEvaluator`, persistent identity management (`user_000..`), and seeded `SYNTHETIC DATA` traffic simulation (`TrafficSimulator`).
-- **`controller.py`**: Executes stages (`[1, 10, 50, 100]` by default), waits the configured interval, evaluates observed error rate against `max_error_rate` (default `2%`), rolls back to the previous safe percentage (or `0%`) on breach, dispatches fail-safe Feature Health webhooks (`UNHEALTHY` / `HEALTHY`), and appends UTC JSON lines to `audit.log` without secrets.
+- **`controller.py`**: Executes stages (`[1, 10, 50, 100]` by default), waits the configured interval, evaluates observed error rate against `max_error_rate` (default `2%`), rolls back (or pauses when `on_breach="pause"` without `--rollback-to-zero`) on breach, dispatches fail-safe Feature Health webhooks (`UNHEALTHY` / `HEALTHY`), and appends UTC JSON lines to `audit.log` without secrets.
 - **`report.py`**: Combines `audit.log` and `reports/last_run.json` into a single static `reports/rollout.html` with inline CSS (light/dark mode), zero `<script>` tags, an inline SVG chart, `SYNTHETIC DATA` banner, Feature Health summary/timeline, and rollback reason banner.
 
 ## Rollout Data Flow
@@ -24,8 +24,8 @@ FlagPilot is a deterministic terminal controller for staged feature flag rollout
    - Writes the stage percentage through `ApprovedFlagsmithWriter` (requiring `--step-approve` confirmation only when opted in).
    - Waits `interval_seconds`.
    - Runs `TrafficSimulator` over persistent `user_000..` identities and records `retained_from_previous_stage` monotonicity checks.
-   - Logs the decision (`advance`, `hold`, `rollback`, or `complete`) to `audit.log`.
-   - On threshold breach, automatically rolls back to `0%` (with `--rollback-to-zero`, default in demo scripts) or the previous safe percentage without pausing mid-incident, runs a post-rollback verification tick confirming `0/200` exposure, and fires the Feature Health webhook.
+   - Logs the decision (`advance`, `hold`, `pause`, `rollback`, or `complete`) to `audit.log`.
+   - On threshold breach, a plan created with `"pause if errors exceed ..."` has `on_breach="pause"` and pauses at the failing stage without rolling back, while passing `--rollback-to-zero` overrides it and rolls back directly to `0%`. Otherwise, `RolloutController` automatically rolls back to the previous safe percentage without mid-incident approval prompts, runs a post-rollback verification tick confirming `0/200` exposure (when rolling back to `0%`), and fires the Feature Health webhook.
 4. `flagpilot report` reads `audit.log` and `reports/last_run.json` and writes `reports/rollout.html`.
 
 ## Approval Gate
